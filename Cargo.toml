@@ -1,0 +1,25 @@
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+
+# 在Cargo.toml中添加依赖
+[dependencies]
+tokio = { version = "1.52.3", features = ["full"] }
+rand = "0.10.2"
+pnet = "0.35.0"
+netdev = "0.45.0"
+nix = { version = "0.31.3", features = ["user"] }
+thiserror = "2.0.19"
+dashmap = "6.2.1"
+futures = "0.3.33"
+ipnet = "2.12.0"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+indicatif = "0.18.6"
+# rust-network-scanner = "2.0.0"
+# whois-rs = { version = "1.6.1", features = ["tokio"] }
+
+
+[build-dependencies]
+tonic-prost-build = "0.14.6"
