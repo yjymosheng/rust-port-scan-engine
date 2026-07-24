@@ -338,7 +338,7 @@ pub mod port_scan {
                 debug!("📡 接收线程退出");
             });
 
-            // TODO  目前子任务执行后 必须等待 90~120 秒 , 但是最后的任务 是不需要等待的.  这个可以做优化.
+            // T_O_D_O  目前子任务执行后 必须等待 90~120 秒 , 但是最后的任务 是不需要等待的.  这个可以做优化.
             let ip_tasks: Vec<_> = self
                 .ips
                 .iter()
@@ -354,7 +354,7 @@ pub mod port_scan {
 
                     tokio::spawn(async move {
                         debug!("🔄 开始扫描目标 IP: {}", target_ip);
-                        for &port in ports_clone.iter() {
+                        for (index, &port) in ports_clone.iter().enumerate() {
                             debug!("  ➡️  扫描端口 {}/{}", target_ip, port);
                             // let src_port: u16 = rand::random();
                             let tx_clone = tx.clone();
@@ -366,7 +366,16 @@ pub mod port_scan {
                                 target_ip,
                                 port,
                             );
-                            let send_at = Instant::now();
+
+                            let (resp_tx, resp_rx) = oneshot::channel();
+
+                            let key = DashKey {
+                                dst_ip: target_ip,
+                                dst_port: port,
+                            };
+                            // 4. 注册到 pending
+                            pending.insert(key.clone(), DashValue { sender: resp_tx });
+                            debug!("📝 注册 pending 条目: {:?}", key);
                             tokio::task::spawn_blocking(move || {
                                 // WARNING 这里我不确定 能不能直接 unwrap
                                 let mut guard = tx_clone.lock().unwrap();
@@ -378,16 +387,7 @@ pub mod port_scan {
                             })
                             .await
                             .unwrap();
-
-                            let (resp_tx, resp_rx) = oneshot::channel();
-
-                            let key = DashKey {
-                                dst_ip: target_ip,
-                                dst_port: port,
-                            };
-                            // 4. 注册到 pending
-                            pending.insert(key.clone(), DashValue { sender: resp_tx });
-                            debug!("📝 注册 pending 条目: {:?}", key);
+                            let send_at = Instant::now();
 
                             let timeout_duration = Duration::from_secs(5);
                             let result = tokio::time::timeout(timeout_duration, resp_rx).await;
@@ -419,10 +419,11 @@ pub mod port_scan {
                             debug!("📨 发送扫描结果: {:?}", scan_result);
                             let _ = result_tx_clone.send(scan_result);
 
-                            let delay = rand::random_range(90..=120);
-                            debug!("⏳ 端口 {} 扫描完成，延迟 {} 秒再继续", port, delay);
-
-                            // tokio::time::sleep(Duration::from_secs(delay)).await;
+                            if index < ports_clone.len() - 1 {
+                                let delay = rand::random_range(90..=120);
+                                debug!("⏳ 端口 {} 扫描完成，延迟 {} 秒再继续", port, delay);
+                                tokio::time::sleep(Duration::from_secs(delay)).await;
+                            }
                         }
                         debug!("✅ 目标 IP {} 扫描完成", target_ip);
                     })
