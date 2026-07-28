@@ -11,6 +11,7 @@ pub mod port_scan {
 
     use dashmap::DashMap;
 
+    use futures::{StreamExt, stream};
     use indicatif::{ProgressBar, ProgressStyle};
     use pnet::{
         datalink::{self, Config, DataLinkReceiver, DataLinkSender},
@@ -64,6 +65,8 @@ pub mod port_scan {
         Succ(IpAddr, u16, Protocol, Duration),
         Fail(IpAddr, u16, PortStatus),
     }
+    /// 扫描引擎的并发限制，表示同时处理的 IP 扫描任务数上限。
+    const IP_SCAN_CONCURRENCY: usize = 1_000;
 
     // TODO  这里存在一个隐患, 需要后期做更多的 优化
     //  原因: 1.  网卡只能绑定一个.
@@ -339,10 +342,8 @@ pub mod port_scan {
             });
 
             // T_O_D_O  目前子任务执行后 必须等待 90~120 秒 , 但是最后的任务 是不需要等待的.  这个可以做优化.
-            let ip_tasks: Vec<_> = self
-                .ips
-                .iter()
-                .map(|&target_ip| {
+            let ip_tasks = stream::iter(self.ips.iter().copied())
+                .map(|target_ip| {
                     let tx = self.tx.clone();
                     let pending = pending.clone();
                     let local_ipv4 = self.ipv4_interface;
@@ -352,7 +353,7 @@ pub mod port_scan {
                     let ports_clone = self.ports.clone();
                     let result_tx_clone = result_tx.clone();
 
-                    tokio::spawn(async move {
+                    async move {
                         debug!("🔄 开始扫描目标 IP: {}", target_ip);
                         for (index, &port) in ports_clone.iter().enumerate() {
                             debug!("  ➡️  扫描端口 {}/{}", target_ip, port);
@@ -408,6 +409,7 @@ pub mod port_scan {
                                 }
                             };
                             let elapsed = send_at.elapsed();
+
                             let scan_result = match status {
                                 PortStatus::Open => {
                                     ScanResult::Succ(target_ip, port, Protocol::Tcp, elapsed)
@@ -415,7 +417,7 @@ pub mod port_scan {
 
                                 _ => ScanResult::Fail(target_ip, port, status),
                             };
-
+                            // TODO : 这里的发送结果 , 需要先 向 嗅探目标发送一个 RST 包 , 以便 关闭半开连接.  否则会出现 端口被占用的情况.
                             debug!("📨 发送扫描结果: {:?}", scan_result);
                             let _ = result_tx_clone.send(scan_result);
 
@@ -426,9 +428,9 @@ pub mod port_scan {
                             }
                         }
                         debug!("✅ 目标 IP {} 扫描完成", target_ip);
-                    })
+                    }
                 })
-                .collect();
+                .buffer_unordered(IP_SCAN_CONCURRENCY);
 
             // let total_expected = self.ips.len() * self.ports.len();
 
@@ -445,7 +447,8 @@ pub mod port_scan {
             });
 
             debug!("⏳ 等待所有 IP 扫描任务完成...");
-            futures::future::join_all(ip_tasks).await;
+            // futures::future::join_all(ip_tasks).await;
+            ip_tasks.collect::<Vec<_>>().await;
             debug!("✅ 所有 IP 扫描任务已完成");
 
             drop(result_tx);
@@ -493,17 +496,15 @@ pub mod port_scan {
             // let semaphore = Arc::new(Semaphore::new(200)); // 并发限制
             let (result_tx, mut result_rx) = mpsc::unbounded_channel();
             // let sem = semaphore.clone();
-            let tasks: Vec<_> = self
-                .ips
-                .iter()
-                .map(|&target_ip| {
+            let ip_tasks = stream::iter(self.ips.iter().copied())
+                .map(|target_ip| {
                     let port_clone = self.ports.clone();
                     let tx_clone = result_tx.clone();
                     // let sem = semaphore.clone();
-                    tokio::spawn(async move {
+                    async move {
                         debug!("🔄 开始扫描目标 IP: {}", target_ip);
 
-                        for &port in port_clone.iter() {
+                        for (idx, &port) in port_clone.iter().enumerate() {
                             // let permit = sem.acquire_owned().await.unwrap();
                             debug!("  ➡️  扫描端口 {}/{}", target_ip, port);
                             let addr = SocketAddr::new(target_ip, port);
@@ -540,19 +541,22 @@ pub mod port_scan {
                             };
                             // drop(permit);
                             let _ = tx_clone.send(scan_result);
-                            let delay = rand::random_range(90..=120);
-                            debug!("⏳ 端口 {} 扫描完成，延迟 {} 秒再继续", port, delay);
 
-                            // tokio::time::sleep(Duration::from_secs(delay)).await;
+                            if idx < port_clone.len() - 1 {
+                                let delay = rand::random_range(90..=120);
+                                debug!("⏳ 端口 {} 扫描完成，延迟 {} 秒再继续", port, delay);
+                                tokio::time::sleep(Duration::from_secs(delay)).await;
+                            }
                         }
                         debug!("✅ 目标 IP {} 扫描完成", target_ip);
-                    })
+                    }
                 })
-                .collect();
+                .buffer_unordered(IP_SCAN_CONCURRENCY);
 
             // 等待所有任务完成
             debug!("⏳ 等待所有 IP 扫描任务完成...");
-            futures::future::join_all(tasks).await;
+            // futures::future::join_all(tasks).await;
+            ip_tasks.collect::<Vec<_>>().await;
             debug!("✅ 所有扫描任务已完成，正在关闭发送端...");
             drop(result_tx);
 
