@@ -5,7 +5,10 @@ pub mod port_scan {
     use std::{
         io::ErrorKind::ConnectionRefused,
         net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-        sync::{Arc, Mutex, atomic::AtomicBool},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicUsize},
+        },
         time::{Duration, Instant},
     };
 
@@ -38,6 +41,7 @@ pub mod port_scan {
         OpenFilted, // UDP  超时
     }
 
+    #[derive(Debug)]
     pub enum ScanMode {
         Syn,
         Connect,
@@ -66,7 +70,7 @@ pub mod port_scan {
         Fail(IpAddr, u16, PortStatus),
     }
     /// 扫描引擎的并发限制，表示同时处理的 IP 扫描任务数上限。
-    const IP_SCAN_CONCURRENCY: usize = 1_000;
+    const IP_SCAN_CONCURRENCY: usize = 10_000;
 
     // TODO  这里存在一个隐患, 需要后期做更多的 优化
     //  原因: 1.  网卡只能绑定一个.
@@ -285,6 +289,12 @@ pub mod port_scan {
             let local_ipv4 = self.ipv4_interface;
             let local_ipv6 = self.ipv6_interface;
 
+            // =================================================================================================================
+            // 添加 debug 用的并发量监测
+            #[cfg(feature = "debug")]
+            let active_tasks = Arc::new(AtomicUsize::new(0));
+            // =================================================================================================================
+
             // ============================================================================================================
             //                                          进度条内容
             // ============================================================================================================
@@ -353,8 +363,24 @@ pub mod port_scan {
                     let ports_clone = self.ports.clone();
                     let result_tx_clone = result_tx.clone();
 
+                    // ============================================================================================================
+                    //                                         并发量检测
+                    #[cfg(feature = "debug")]
+                    let active_tasks_clone = active_tasks.clone();
+                    // ============================================================================================================
                     async move {
                         debug!("🔄 开始扫描目标 IP: {}", target_ip);
+                        // ============================================================================================================
+                        //                                         并发量检测
+                        #[cfg(feature = "debug")]
+                        {
+                            active_tasks_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            info!(
+                                "检测并发量 :  {} ",
+                                active_tasks_clone.load(std::sync::atomic::Ordering::Relaxed)
+                            );
+                        }
+                        // ============================================================================================================
                         for (index, &port) in ports_clone.iter().enumerate() {
                             debug!("  ➡️  扫描端口 {}/{}", target_ip, port);
                             // let src_port: u16 = rand::random();
@@ -427,6 +453,12 @@ pub mod port_scan {
                                 tokio::time::sleep(Duration::from_secs(delay)).await;
                             }
                         }
+
+                        // ============================================================================================================
+                        //                                         并发量检测
+                        #[cfg(feature = "debug")]
+                        active_tasks_clone.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                        // ============================================================================================================
                         debug!("✅ 目标 IP {} 扫描完成", target_ip);
                     }
                 })
@@ -492,6 +524,11 @@ pub mod port_scan {
                 "🚀 开始 CONNECT 扫描：{} 个目标 IP，{} 个端口",
                 ip_len, port_len
             );
+            // ============================================================================================================
+            //                                         并发量检测
+            #[cfg(feature = "debug")]
+            let active_tasks = Arc::new(AtomicUsize::new(0));
+            // ============================================================================================================
 
             // let semaphore = Arc::new(Semaphore::new(200)); // 并发限制
             let (result_tx, mut result_rx) = mpsc::unbounded_channel();
@@ -501,8 +538,26 @@ pub mod port_scan {
                     let port_clone = self.ports.clone();
                     let tx_clone = result_tx.clone();
                     // let sem = semaphore.clone();
+
+                    // ============================================================================================================
+                    //                                         并发量检测
+                    #[cfg(feature = "debug")]
+                    let active_tasks_clone = active_tasks.clone();
+                    // ============================================================================================================
                     async move {
                         debug!("🔄 开始扫描目标 IP: {}", target_ip);
+
+                        // ============================================================================================================
+                        //                                         并发量检测
+                        #[cfg(feature = "debug")]
+                        {
+                            active_tasks_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            info!(
+                                "检测并发量 :  {} ",
+                                active_tasks_clone.load(std::sync::atomic::Ordering::Relaxed)
+                            );
+                        }
+                        // ============================================================================================================
 
                         for (idx, &port) in port_clone.iter().enumerate() {
                             // let permit = sem.acquire_owned().await.unwrap();
@@ -548,6 +603,13 @@ pub mod port_scan {
                                 tokio::time::sleep(Duration::from_secs(delay)).await;
                             }
                         }
+
+                        // ============================================================================================================
+                        //                                         并发量检测
+                        #[cfg(feature = "debug")]
+                        active_tasks_clone.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                        // ============================================================================================================
+
                         debug!("✅ 目标 IP {} 扫描完成", target_ip);
                     }
                 })
